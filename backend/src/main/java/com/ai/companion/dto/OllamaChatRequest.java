@@ -7,6 +7,16 @@ public record OllamaChatRequest(
         List<ChatMessage> messages,
         boolean stream,
         Object format,
-        Boolean think
+        Boolean think,
+        Object options
 ) {
+    public OllamaChatRequest(
+            String model,
+            List<ChatMessage> messages,
+            boolean stream,
+            Object format,
+            Boolean think
+    ) {
+        this(model, messages, stream, format, think, null);
+    }
 }

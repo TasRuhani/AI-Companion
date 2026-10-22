@@ -28,9 +28,13 @@ public class OllamaService {
     private static final Logger log =
             LoggerFactory.getLogger(OllamaService.class);
 
-    private static final String MODEL = "qwen3.5:4b";
+    private static final String DEFAULT_CHAT_MODEL = "jaahas/qwen3.5-uncensored:4b";
+    private static final int CHAT_CONTEXT_TOKENS = 8192;
+    private static final int CHAT_MAX_PREDICT_TOKENS = 2048;
+    private static final int MAX_CHAT_CONTINUATIONS = 2;
 
     private final RestClient client;
+    private final String chatModel;
     private final ObjectMapper objectMapper;
     private final MoodBehaviorService moodBehaviorService;
     private final CompanionProfileRepository profileRepository;
@@ -47,9 +51,11 @@ public class OllamaService {
                          CompanionIdentityRepository identityRepository,
                          UserProfileRepository userProfileRepository,
                          PersonalFactRepository personalFactRepository,
-                         @Value("${companion.ollama.base-url:http://localhost:11434}") String ollamaBaseUrl) {
+                         @Value("${companion.ollama.base-url:http://localhost:11434}") String ollamaBaseUrl,
+                         @Value("${companion.ollama.chat-model:jaahas/qwen3.5-uncensored:4b}") String chatModel) {
 
         this.objectMapper = objectMapper;
+        this.chatModel = chatModel;
         this.moodBehaviorService = moodBehaviorService;
         this.profileRepository = profileRepository;
         this.profileFactRetrievalService = profileFactRetrievalService;
@@ -71,7 +77,7 @@ public class OllamaService {
                   PersonalFactRepository personalFactRepository) {
         this(objectMapper, moodBehaviorService, profileRepository, profileFactRetrievalService,
                 identityRepository, userProfileRepository, personalFactRepository,
-                "http://localhost:11434");
+                "http://localhost:11434", DEFAULT_CHAT_MODEL);
     }
 
     private CompanionProfile getActiveProfile() {
@@ -208,6 +214,8 @@ public class OllamaService {
                   memory system unless the user explicitly asks about it.
                 - Do not mention or expose internal reasoning.
                 - Answer the user's latest message naturally and directly.
+                - Keep your response concise but complete. Finish the final
+                  sentence; do not stop mid-sentence or mid-thought.
         
                 """.formatted(
                         identityBlock,
@@ -224,11 +232,12 @@ public class OllamaService {
         messagesWithMemory.addAll(messages);
 
         OllamaChatRequest request = new OllamaChatRequest(
-                MODEL,
+                chatModel,
                 messagesWithMemory,
                 false,
                 null,
-                false
+                false,
+                chatGenerationOptions()
         );
 
         OllamaChatResponse response = client.post()
@@ -244,7 +253,7 @@ public class OllamaService {
             );
         }
 
-        return response.message().content();
+        return finishChatResponse(messagesWithMemory, response);
     }
 
     String buildProfileBlock(CompanionProfile profile) {
@@ -723,7 +732,7 @@ public class OllamaService {
                 new ChatMessage("user", evaluatorPrompt);
 
         OllamaChatRequest request = new OllamaChatRequest(
-                MODEL,
+                chatModel,
                 List.of(evaluatorMessage),
                 false,
                 memoryEvaluationSchema(),
@@ -903,7 +912,7 @@ public class OllamaService {
         );
 
         OllamaChatRequest request = new OllamaChatRequest(
-                MODEL,
+                chatModel,
                 List.of(
                         new ChatMessage("system", prompt)
                 ),
@@ -1054,7 +1063,7 @@ public class OllamaService {
 
         OllamaChatRequest request =
                 new OllamaChatRequest(
-                        MODEL,
+                        chatModel,
                         List.of(
                                 new ChatMessage(
                                         "system",
@@ -1319,11 +1328,12 @@ public class OllamaService {
 
         OllamaChatRequest request =
                 new OllamaChatRequest(
-                        MODEL,
+                        chatModel,
                         messagesWithContext,
                         false,
                         null,
-                        false
+                        false,
+                        chatGenerationOptions()
                 );
 
         OllamaChatResponse response =
@@ -1340,7 +1350,7 @@ public class OllamaService {
             );
         }
 
-        String answer = response.message().content();
+        String answer = finishChatResponse(messagesWithContext, response);
 
         if (webResults.isEmpty()) {
             return answer;
@@ -1360,6 +1370,125 @@ public class OllamaService {
         }
 
         return answer + sources;
+    }
+
+    private Map<String, Integer> chatGenerationOptions() {
+        return Map.of(
+                "num_ctx", CHAT_CONTEXT_TOKENS,
+                "num_predict", CHAT_MAX_PREDICT_TOKENS
+        );
+    }
+
+    private String finishChatResponse(
+            List<ChatMessage> context,
+            OllamaChatResponse initialResponse
+    ) {
+        StringBuilder answer = new StringBuilder(initialResponse.message().content());
+        OllamaChatResponse response = initialResponse;
+
+        log.debug(
+                "Ollama chat completed (reason={}, promptTokens={}, outputTokens={}, chars={}).",
+                response.doneReason(),
+                response.promptEvalCount(),
+                response.evalCount(),
+                answer.length()
+        );
+
+        for (int attempt = 0; attempt < MAX_CHAT_CONTINUATIONS; attempt++) {
+            if (!looksIncomplete(answer)) {
+                break;
+            }
+
+            log.info(
+                    "Chat response appears incomplete (reason={}, promptTokens={}, outputTokens={}, chars={}); requesting continuation {}/{}.",
+                    response.doneReason(),
+                    response.promptEvalCount(),
+                    response.evalCount(),
+                    answer.length(),
+                    attempt + 1,
+                    MAX_CHAT_CONTINUATIONS
+            );
+
+            List<ChatMessage> continuationMessages =
+                    new java.util.ArrayList<>(context);
+            continuationMessages.add(new ChatMessage("assistant", answer.toString()));
+            continuationMessages.add(new ChatMessage(
+                    "user",
+                    "Continue exactly where your previous reply ended. Finish the "
+                            + "unfinished sentence or thought. Do not repeat any "
+                            + "completed text and do not start a new topic."
+            ));
+
+            OllamaChatRequest continuationRequest = new OllamaChatRequest(
+                    chatModel,
+                    continuationMessages,
+                    false,
+                    null,
+                    false,
+                    chatGenerationOptions()
+            );
+            response = client.post()
+                    .uri("/api/chat")
+                    .body(continuationRequest)
+                    .retrieve()
+                    .body(OllamaChatResponse.class);
+
+            if (response == null || response.message() == null
+                    || response.message().content() == null
+                    || response.message().content().isBlank()) {
+                throw new IllegalStateException(
+                        "Ollama returned an empty response while completing a chat reply"
+                );
+            }
+
+            appendContinuation(answer, response.message().content());
+        }
+
+        if (looksIncomplete(answer)) {
+            log.warn(
+                    "Chat response may still be incomplete after {} continuation(s) (reason={}, outputTokens={}, chars={}).",
+                    MAX_CHAT_CONTINUATIONS,
+                    response.doneReason(),
+                    response.evalCount(),
+                    answer.length()
+            );
+        }
+
+        return answer.toString();
+    }
+
+    static boolean looksIncomplete(CharSequence answer) {
+        int end = answer.length();
+        while (end > 0 && Character.isWhitespace(answer.charAt(end - 1))) {
+            end--;
+        }
+        if (end == 0) {
+            return true;
+        }
+
+        char last = answer.charAt(end - 1);
+        return Character.isLetterOrDigit(last) || last == ',' || last == ':'
+                || last == ';' || last == '-' || last == '\u2014';
+    }
+
+    static void appendContinuation(StringBuilder answer, String continuation) {
+        int answerEnd = answer.length() - 1;
+        while (answerEnd >= 0 && Character.isWhitespace(answer.charAt(answerEnd))) {
+            answerEnd--;
+        }
+        int continuationStart = 0;
+        while (continuationStart < continuation.length()
+                && Character.isWhitespace(continuation.charAt(continuationStart))) {
+            continuationStart++;
+        }
+        if (answerEnd >= 0 && continuationStart < continuation.length()
+                && Character.isLetterOrDigit(answer.charAt(answerEnd))
+                && Character.isLetterOrDigit(continuation.charAt(continuationStart))
+                && answerEnd == answer.length() - 1
+                && continuationStart == 0) {
+            answer.append(' ');
+        }
+        answer.append(continuation);
     }
 
     public CharacterProfile buildCharacterProfile(
@@ -1419,7 +1548,7 @@ public class OllamaService {
 
         OllamaChatRequest request =
                 new OllamaChatRequest(
-                        "qwen3.5:4b",
+                        chatModel,
                         List.of(
                                 new ChatMessage(
                                         "user",
@@ -1672,7 +1801,7 @@ public class OllamaService {
         );
 
         OllamaChatRequest request = new OllamaChatRequest(
-                MODEL,
+                chatModel,
                 List.of(new ChatMessage("user", prompt)),
                 false,
                 null,
@@ -1835,7 +1964,7 @@ public class OllamaService {
         );
 
         OllamaChatRequest request = new OllamaChatRequest(
-                MODEL,
+                chatModel,
                 List.of(new ChatMessage("user", prompt)),
                 false,
                 null,

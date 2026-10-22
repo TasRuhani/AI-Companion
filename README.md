@@ -29,9 +29,9 @@ language and embedding models locally.
 - **Redis:** a bounded `conversation` list used as recent prompt context. The
   application trims it to 200 entries; PostgreSQL remains the durable source
   for conversation history.
-- **Ollama:** local inference using `qwen3.5:4b` for language tasks and
-  `bge-m3` for embeddings. Both model names are currently configured in the
-  backend source.
+- **Ollama:** local inference using the chat model configured by
+  `OLLAMA_CHAT_MODEL` (default `jaahas/qwen3.5-uncensored:4b`) for all
+  language-generation tasks and `bge-m3` for embeddings.
 - **Portrait files:** validated PNG files are stored outside the database in a
   configurable directory (default `backend/data/companion-portraits/`).
 
@@ -317,9 +317,11 @@ docker compose up --build -d
 ```
 
 The first startup downloads the Ollama and application images, builds the
-frontend/backend, and downloads `qwen3.5:4b` and `bge-m3`; allow time and disk
-space for these downloads. The backend waits for PostgreSQL, Redis, and model
-downloads before starting. Check status and logs:
+frontend/backend, and downloads the configured chat model and `bge-m3`; allow
+time and disk space for these downloads. The chat model defaults to
+`jaahas/qwen3.5-uncensored:4b`; change the single `OLLAMA_CHAT_MODEL` value in
+the root `.env` to select a different Ollama chat model. The backend waits for
+PostgreSQL, Redis, and model downloads before starting. Check status and logs:
 
 ```bash
 docker compose ps
@@ -327,9 +329,13 @@ docker compose logs -f backend
 ```
 
 Open `http://localhost:5173`. The frontend's Nginx server forwards `/api`
-requests to the backend. For direct API access, the backend is also available
-at `http://localhost:8080`; PostgreSQL and Redis are bound to loopback on ports
-5432 and 6379.
+requests to the backend. The frontend is also bound to all host interfaces for
+local-network access; on another device on the same trusted Wi-Fi, open
+`http://<computer-lan-ip>:5173` (for example, `http://192.168.1.68:5173`).
+This single-user app has no authentication, so only use this on a trusted
+network and do not configure router port forwarding. For direct API access,
+the backend remains bound to loopback at `http://localhost:8080`; PostgreSQL
+and Redis are also bound to loopback on ports 5432 and 6379.
 
 Verify the database extension and Redis:
 
@@ -386,8 +392,9 @@ docker compose up -d --build backend
 | `ollama-models` | One-shot download of both configured models | Runs to completion |
 
 Named volumes: `postgres-data`, `redis-data`, `ollama-data`, and
-`portrait-data`. The Compose stack publishes network ports only on `127.0.0.1`.
-If a port is already in use, change its corresponding `POSTGRES_PORT`,
+`portrait-data`. Only the frontend is published on all host interfaces;
+backend, PostgreSQL, and Redis ports remain bound to `127.0.0.1`. If a port is
+already in use, change its corresponding `POSTGRES_PORT`,
 `REDIS_PORT`, `BACKEND_PORT`, or `FRONTEND_PORT` value in `.env` before
 starting the stack.
 
@@ -411,11 +418,13 @@ Start its service if the installer did not start it:
 Pull the models used by this source tree:
 
 ```bash
-ollama pull qwen3.5:4b
+ollama pull jaahas/qwen3.5-uncensored:4b
 ollama pull bge-m3
 ollama list
 ```
 
+If you change `OLLAMA_CHAT_MODEL` in `backend/.env`, pull that model instead
+of the default shown above. `bge-m3` remains the separate embedding model.
 Keep Ollama running when using the native backend. Its API defaults to
 `http://localhost:11434`; override `OLLAMA_BASE_URL` when needed.
 
@@ -652,6 +661,7 @@ Backend configuration is read from Spring properties and environment variables.
 | `SPRING_DATA_REDIS_PORT` | `6379` | Redis port |
 | `WEB_SEARCH_ENABLED` | `false` | Enable optional Tavily web search |
 | `TAVILY_API_KEY` | empty | Tavily credential when web search is enabled |
+| `OLLAMA_CHAT_MODEL` | `jaahas/qwen3.5-uncensored:4b` | Ollama model for chat and other language-generation tasks |
 | `COMPANION_PORTRAIT_STORAGE_DIR` | `./data/companion-portraits` | Persistent portrait directory, relative to `backend/` |
 | `COMPANION_PORTRAIT_MAX_FILE_SIZE` | `5MB` | Maximum uploaded portrait size |
 | `COMPANION_PORTRAIT_MAX_REQUEST_SIZE` | `6MB` | Multipart request limit |

@@ -50,8 +50,9 @@ services:
         condition: service_healthy
     environment:
       OLLAMA_HOST: http://ollama:11434
+      OLLAMA_CHAT_MODEL: ${OLLAMA_CHAT_MODEL:-jaahas/qwen3.5-uncensored:4b}
     entrypoint: ["/bin/sh", "-c"]
-    command: ["ollama pull qwen3.5:4b && ollama pull bge-m3"]
+    command: ["ollama pull \"$$OLLAMA_CHAT_MODEL\" && ollama pull bge-m3"]
     restart: "no"
 
   backend:
@@ -66,6 +67,7 @@ services:
       SPRING_DATA_REDIS_HOST: redis
       SPRING_DATA_REDIS_PORT: 6379
       OLLAMA_BASE_URL: http://ollama:11434
+      OLLAMA_CHAT_MODEL: ${OLLAMA_CHAT_MODEL:-jaahas/qwen3.5-uncensored:4b}
       WEB_SEARCH_ENABLED: ${WEB_SEARCH_ENABLED:-false}
       TAVILY_API_KEY: ${TAVILY_API_KEY:-}
       COMPANION_PORTRAIT_STORAGE_DIR: /app/data/companion-portraits
@@ -89,7 +91,7 @@ services:
       dockerfile: Dockerfile
     restart: unless-stopped
     ports:
-      - "127.0.0.1:${FRONTEND_PORT:-5173}:80"
+      - "0.0.0.0:${FRONTEND_PORT:-5173}:80"
     depends_on:
       - backend
 
